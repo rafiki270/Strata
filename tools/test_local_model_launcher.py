@@ -37,7 +37,7 @@ class LifecycleGuards(LauncherCase):
         process.create_time.return_value = 20
         with patch.object(self.module.psutil,'Process',return_value=process):
             self.backend.stop_server()
-        process.terminate.assert_not_called()
+        process.kill.assert_not_called()
         process.children.assert_not_called()
 
     def test_foreign_command_is_preserved(self):
@@ -46,7 +46,7 @@ class LifecycleGuards(LauncherCase):
         process.cmdline.return_value = ['python','other-server.py']
         with patch.object(self.module.psutil,'Process',return_value=process):
             self.backend.stop_server()
-        process.terminate.assert_not_called()
+        process.kill.assert_not_called()
 
     def test_existing_api_is_preserved(self):
         with patch.object(self.backend,'stop_server'), patch.object(self.backend,'owned_process',return_value=None), \
@@ -153,7 +153,7 @@ class HaruLifecycle(LauncherCase):
         stop.assert_not_called()
 
     def test_occupied_port_preserves_loaded_model(self):
-        with patch.object(self.backend, 'haru_installed', return_value=True), \
+        with patch.object(self.backend, 'voice_installed', return_value=True), \
              patch.object(self.module.socket, 'socket') as socket, patch.object(self.backend, 'stop_server') as stop:
             socket.return_value.__enter__.return_value.connect_ex.return_value = 0
             with self.assertRaisesRegex(RuntimeError, 'port 18998 is occupied'):
@@ -161,7 +161,7 @@ class HaruLifecycle(LauncherCase):
         stop.assert_not_called()
 
     def test_unowned_ready_endpoint_is_ignored(self):
-        with patch.object(self.backend, 'haru_installed', return_value=True), \
+        with patch.object(self.backend, 'voice_installed', return_value=True), \
              patch.object(self.module.requests, 'get') as get:
             self.assertEqual(self.backend.status(1), 'Offline')
         get.assert_not_called()
@@ -170,6 +170,77 @@ class HaruLifecycle(LauncherCase):
         with patch.object(self.module.psutil, 'Process') as process:
             self.backend.stop(1)
         process.assert_not_called()
+
+
+class LlamaAndTundraLifecycle(LauncherCase):
+    def setUp(self):
+        super().setUp()
+        self.exe = self.root / 'llama-server.exe'
+        self.model = self.root / 'Agnes-3.1-Flash-NumaroQ-IQ3_S-00001-of-00002.gguf'
+        self.entry = {
+            'key': 'agnes-3.1-flash',
+            'kind': 'llama',
+            'label': 'Agnes 3.1 Flash IQ3_S (llama.cpp)',
+            'model_id': 'Agnes-3.1-Flash-NumaroQ-IQ3_S',
+            'executable': str(self.exe),
+            'model': str(self.model),
+            'contexts': [32768, 262144, 409600],
+            'default_context': 409600,
+            'args': ['-fa', 'on', '--jinja', '-c', '99999', '-ctk', 'q4_0', '-ctv', 'q4_0'],
+        }
+        self.module.ENTRIES.append(self.entry)
+
+    def test_missing_gguf_reports_not_installed_and_preserves_loaded_model(self):
+        self.assertTrue(self.backend.status(1).startswith('Not installed'))
+        with patch.object(self.backend, 'stop_server') as stop, self.assertRaisesRegex(RuntimeError, 'GGUF'):
+            self.backend.start(1)
+        stop.assert_not_called()
+
+    def test_llama_start_injects_selected_context_and_strips_duplicates(self):
+        self.exe.touch()
+        self.model.touch()
+        self.backend.context = 409600
+        with patch.object(self.backend, 'stop_server'), \
+             patch.object(self.backend, 'release_supervisor'), \
+             patch.object(self.backend, 'require_api_free'), \
+             patch.object(self.backend, 'loaded', return_value=[]), \
+             patch.object(self.backend, 'spawn_server', return_value=Mock()) as spawn, \
+             patch.object(self.backend, 'wait_for_model', return_value='Ready · 409,600 context'):
+            status = self.backend.start(1)
+        self.assertEqual(status, 'Ready · 409,600 context')
+        command = spawn.call_args.args[1]
+        self.assertEqual(command[:4], [str(self.exe), '-m', str(self.model), '--alias'])
+        self.assertIn('409600', command)
+        self.assertNotIn('99999', command)
+
+    def test_served_model_detects_llama_server_via_v1_models(self):
+        def fake_get(url, timeout):
+            if url.endswith('/health'):
+                return Mock(status_code=200, json=Mock(return_value={'status': 'ok'}))
+            if url.endswith('/v1/models'):
+                return Mock(status_code=200, json=Mock(return_value={'data': [{'id': 'Agnes-3.1-Flash-NumaroQ-IQ3_S', 'meta': {'n_ctx_train': 1048576}}]}))
+            raise AssertionError(url)
+        self.exe.touch()
+        self.model.touch()
+        self.module.STATE.write_text(json.dumps({'key': 'agnes-3.1-flash', 'context': 409600}))
+        with patch.object(self.module.requests, 'get', side_effect=fake_get):
+            self.assertEqual(self.module.served_model('http://127.0.0.1:8080'), 'Agnes-3.1-Flash-NumaroQ-IQ3_S')
+            self.assertEqual(self.module.initial_selection(), 1)
+            self.assertEqual(self.backend.status(1), 'Ready · 409,600 context')
+
+    def test_tundra_engine_maps_to_strata_server(self):
+        self.module.ENTRIES[0].update(engine='tundra', python='python.exe', source_root=str(self.root))
+        self.backend.context = 262144
+        with patch.object(self.backend, 'stop_server'), \
+             patch.object(self.backend, 'release_supervisor'), \
+             patch.object(self.backend, 'require_api_free'), \
+             patch.object(self.backend, 'loaded', return_value=[]), \
+             patch.object(self.backend, 'spawn_server', return_value=Mock()) as spawn, \
+             patch.object(self.backend, 'wait_for_model', return_value='Ready · 262,144 context'):
+            status = self.backend.start(0)
+        self.assertEqual(status, 'Ready · 262,144 context')
+        command = spawn.call_args.args[1]
+        self.assertEqual(command[command.index('--engine') + 1], 'strata')
 
 
 if __name__ == '__main__':

@@ -1,12 +1,59 @@
 # Local Models launcher and benchmark
 
-`local_model_launcher.py` is an optional Windows launcher for existing Strata configurations, installed Ollama models and Haru voice chat. Opening the window loads no model and selects the Strata model the API is serving, if it is in the registry. Starting a model unloads Ollama models and can stop the server recorded by this launcher after checking its creation time and command. An occupied API port is preserved.
+`local_model_launcher.py` is an optional Windows launcher for existing Strata, Tundra, `llama.cpp`, Ollama, and voice chat (`haru`, `personaplex`) installations. Opening the window loads no model and selects the API model currently being served, if it is in the registry. Starting a model unloads Ollama models and stops the server recorded by this launcher after checking its creation time and command. An occupied API port is preserved.
 
-A Strata model kept online by a persistent supervisor is not recorded by this launcher. Give its entry a `supervisor_stop` argument list: the supervisor's own stop command, which must also pause its recovery. It runs from `source_root`. Stop runs it only while the API reports that entry's `model_id`, then waits up to `stop_timeout` seconds (default 90) for the model to unload, and reports an error if it is still running. Entries without `supervisor_stop` keep the earlier behaviour: Stop affects only the launcher's own server.
+A Strata model kept online by a persistent supervisor is not recorded by this launcher. Give its entry a `supervisor_stop` argument list: the supervisor's own stop command, which must also pause its recovery. It runs from `supervisor_cwd` (falling back to `source_root`). Stop runs it only while the API reports that entry's `model_id`, then waits up to `stop_timeout` seconds (default 90) for the model to unload, and reports an error if it is still running. Entries without `supervisor_stop` keep the earlier behaviour: Stop affects only the launcher's own server.
 
-Set `LOCAL_MODELS_REGISTRY` to a private JSON file (or place `local-models.json` beside the script). It contains `asset_root` for existing icons, `state_dir` for generated configurations/logs, and a `models` array. Each entry has `key`, `label`, `kind` (`strata` or `ollama`), `model_id`, `contexts` (integers), and `default_context`. Strata entries also have `config` (an existing setup-generated JSON), `python`, and `source_root`. Optional fields are `base` (default `http://127.0.0.1:8080`), `url`, and `ready_timeout`. An Ollama entry may set `executable` to start its existing service when offline. An optional `proxy` object (`host`, `port`, `python`, `script`, `source_root`) preserves an already configured API proxy. Omit it for local-only use. Keep all paths local. Do not put credentials in the registry.
+Set `LOCAL_MODELS_REGISTRY` to a private JSON file (or place `local-models.json` beside the script). It contains `asset_root` for existing icons, `state_dir` for generated configurations/logs, an optional `strata_port` integer to unify the shared OpenAI API port across all `strata` and `llama` entries, and a `models` array. Each entry has `key`, `label`, `kind` (`strata`, `llama`, `ollama`, `haru`, or `personaplex`), `model_id`, `contexts` (integers), and `default_context`.
 
-The context selector lists configured sizes. A listed size does not establish that it fits the GPU or retrieves reliably; validate each profile before adding it. The launcher reports the loaded model and context returned by the API. A missing configuration remains unavailable while its download/preparation finishes.
+- **Strata / Tundra / Maya entries (`kind: "strata"`)**: set `config` (an existing setup-generated JSON), `python`, `source_root`, and optional `engine` (`"strata"`, `"tundra"`, or `"maya"`; `"tundra"` runs `serve.server --engine strata` against a Tundra terminal/executable). Optional fields are `base` (default `http://127.0.0.1:8080`), `url`, and `ready_timeout`.
+- **`llama.cpp` entries (`kind: "llama"`)**: set `executable` (absolute path to `llama-server.exe`), `model` (absolute path to the first GGUF shard), and optional `cwd`, `args`, `env`, `base`, `url`, and `ready_timeout`. The launcher manages `-m`, `--alias`, `--host`, `--port`, and `-c` from the entry and selected context, stripping duplicates from `args`.
+- **Ollama entries (`kind: "ollama"`)**: may set `executable` to start its existing service when offline.
+- **API proxy**: an optional `proxy` object (`host`, `port`, `python`, `script`, `source_root`) preserves an already configured API proxy. Omit it for local-only use. Keep all paths local. Do not put credentials in the registry.
+
+The context selector lists configured sizes. A listed size does not establish that it fits the GPU or retrieves reliably; validate each profile before adding it. The launcher reports the loaded model and context returned by the API. A missing configuration or runtime remains unavailable while its download/preparation finishes.
+
+## Tuned Qwen4-35B-A3B and Agnes 3.1 Flash profiles
+
+The settings below were measured on an RTX 3090 24 GB (Windows 11, Ryzen 9 9950X3D, 128 GB RAM) and an RTX 3060 Ti 8 GB (Linux, 30 GB RAM):
+
+### Qwen4-35B-A3B on RTX 3090 24 GB (400K context)
+
+- **Tundra `v0.3.1` + `Qwen4-35B-A3B-FROST3.5` (`4.04 bpw`) + `DFlash-2`** (`kind: "strata"`, `engine: "tundra"`, `contexts: [32768, 262144, 409600]`):
+  - Flags: `--expert-cache auto --prefill auto --max-context 409600 --kv int8 --kv-resident 32768 --vram-reserve-mib 1536 --ple-io anon --conversation-cache-slots 8 --conversation-cache-mib 32768`, with `drafting: "dflash2"` and `draft_tap: "block-input"`.
+  - Why: `--kv-resident 32768` streams KV past 32K from pinned RAM while keeping all 10,240 experts resident in VRAM (`~2.16 GiB` free at load). Measured `288 tok/s` short decode, `161 / 141 tok/s` (`p=1 / p=4`) on 50K tool-calling reviews, `391,822`-token needle pass (`92.7 tok/s`), and `8/8` on 60K–390K retrieval checks.
+- **Strata `0.1.98` + `Qwen4-35B-A3B-UD-Q4_K_M` + MTP** (`kind: "strata"`, `contexts: [32768, 262144, 409600]`):
+  - Flags: `--expert-cache auto --prefill auto --max-context 409600 --kv int8 --spec 4 --vram-reserve-mib 1536 --ple-io anon --conversation-cache-slots 8 --conversation-cache-mib 32768`.
+  - Why: bumping `--vram-reserve-mib` from `1280` to `1536` prevents WDDM pressure during multi-hour Windows desktop runs; `--kv int8` with auto RAM streaming passed a 2h37m 119-case 400K soak (`0` errors, `46/48` on 60K–390K retrieval, `12/12` at 390K, `391,822`-token needle pass at `136.8 tok/s`).
+- **Low-VRAM Linux host (RTX 3060 Ti 8 GB, 30 GB RAM, 256K context)**:
+  - Strata `0.1.100` + `Qwen4-35B-A3B-Compact` + `DFlash-2` with `--max-context 262144 --kv int8 --kv-grow --prefill auto --ple-io direct --vram-reserve-mib 768`. Passed a 72-minute 64-case soak (`0` errors, `24/24` at 60K–150K, `249,913`-token needle pass at `49.0 tok/s`, `8.2 GiB` host RAM free).
+
+### Agnes 3.1 Flash (`Agnes-3.1-Flash-NumaroQ-IQ3_S`, `llama.cpp`)
+
+Strata/Tundra's `qwen4exp` engine currently assumes 40 layers and rejects 48-layer `Agnes-3.1-Flash`, so the launcher runs it via `kind: "llama"` on upstream `llama.cpp` (`b13880`, CUDA 13.5):
+
+```json
+{
+  "key": "agnes-3.1-flash",
+  "kind": "llama",
+  "label": "Agnes 3.1 Flash IQ3_S (llama.cpp, MTP)",
+  "model_id": "Agnes-3.1-Flash-NumaroQ-IQ3_S",
+  "executable": "C:\\path\\to\\llama-cpp-b13880\\llama-server.exe",
+  "model": "C:\\path\\to\\Agnes-3.1-Flash-NumaroQ-IQ3_S-00001-of-00002.gguf",
+  "args": [
+    "-np", "1", "-fa", "on", "--jinja",
+    "--moe-cache-fit", "-ub", "2048", "-b", "2048",
+    "--fit", "on", "--fit-target", "4608",
+    "-ctk", "q4_0", "-ctv", "q4_0",
+    "--spec-type", "draft-mtp", "--spec-draft-n-max", "2", "--spec-draft-n-ubatch", "256",
+    "--metrics"
+  ],
+  "contexts": [32768, 131072, 262144],
+  "default_context": 262144
+}
+```
+
+Do not pass `-ngl` or `-ot` alongside `--fit on` (doing so disables `llama.cpp`'s auto-fit). Setting `-ub 2048 -b 2048` avoids `--moe-cache-fit`'s default `8192` micro-batch (`4.3 GiB` compute buffer), and `--fit-target 4608` leaves headroom for MTP's `~1.1 GiB` draft context plus the Windows desktop. On an RTX 3090 24 GB, keep Agnes at `262144` or below and avoid running heavy GPU apps concurrently during 150K+ prompts.
 
 ## Haru-4B voice chat
 
