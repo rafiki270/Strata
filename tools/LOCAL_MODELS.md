@@ -10,6 +10,8 @@ To use the same address after switching Strata text models, set `"strata_port": 
 
 Point your client at `http://127.0.0.1:18080/v1`. Run `curl.exe -fsS http://127.0.0.1:18080/health` to read the current model ID in `model`. A ready server reports `loaded: true`. Older Maya profiles report `status: "ok"` and `unloaded: false`. If you have configured LAN access, use the serving computer's hostname in place of `127.0.0.1`. After unloading a model for another task, the next model you load uses the same address.
 
+For a Maya text server, use a managed `kind: strata` entry with `engine: maya`, Maya's Python and source directory, and its run configuration. Use the model ID returned by `/health`. Omitting `engine` selects Strata. Set `supervisor_cwd` when the stop command belongs to an older installation than the entry's server.
+
 The context selector lists configured sizes. A listed size does not establish that it fits the GPU or retrieves reliably; validate each profile before adding it. The launcher reports the loaded model and context returned by the API. A missing configuration remains unavailable while its download/preparation finishes.
 
 ## Haru-4B voice chat
