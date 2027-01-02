@@ -6,10 +6,14 @@ A Strata model kept online by a persistent supervisor is not recorded by this la
 
 Set `LOCAL_MODELS_REGISTRY` to a private JSON file (or place `local-models.json` beside the script). It contains `asset_root` for existing icons, `state_dir` for generated configurations/logs, an optional `strata_port` integer to unify the shared OpenAI API port across all `strata` and `llama` entries, and a `models` array. Each entry has `key`, `label`, `kind` (`strata`, `llama`, `ollama`, `haru`, or `personaplex`), `model_id`, `contexts` (integers), and `default_context`.
 
-- **Strata / Tundra / Maya entries (`kind: "strata"`)**: set `config` (an existing setup-generated JSON), `python`, `source_root`, and optional `engine` (`"strata"`, `"tundra"`, or `"maya"`; `"tundra"` runs `serve.server --engine strata` against a Tundra terminal/executable). Optional fields are `base` (default `http://127.0.0.1:8080`), `url`, and `ready_timeout`.
+- **Strata / Tundra / Maya entries (`kind: "strata"`)**: set `config` (an existing setup-generated JSON), `python`, `source_root`, and optional `engine` (`"strata"`, `"tundra"`, or `"maya"`; `"tundra"` runs `serve.server --engine strata` against a Tundra terminal/executable; omitting `engine` selects Strata). Set `supervisor_cwd` when the stop command belongs to an older installation than the entry's server. Optional fields are `base` (default `http://127.0.0.1:8080`), `url`, and `ready_timeout`.
 - **`llama.cpp` entries (`kind: "llama"`)**: set `executable` (absolute path to `llama-server.exe`), `model` (absolute path to the first GGUF shard), and optional `cwd`, `args`, `env`, `base`, `url`, and `ready_timeout`. The launcher manages `-m`, `--alias`, `--host`, `--port`, and `-c` from the entry and selected context, stripping duplicates from `args`.
 - **Ollama entries (`kind: "ollama"`)**: may set `executable` to start its existing service when offline.
 - **API proxy**: an optional `proxy` object (`host`, `port`, `python`, `script`, `source_root`) preserves an already configured API proxy. Omit it for local-only use. Keep all paths local. Do not put credentials in the registry.
+
+To use the same address after switching Strata or `llama.cpp` text models, set `"strata_port": 18080` at the top of the registry. This setting covers new entries and overrides saved API addresses. Set the same port in any Strata Terminal profile you also use. Ollama and voice services keep their own addresses.
+
+Point your client at `http://127.0.0.1:18080/v1`. Run `curl.exe -fsS http://127.0.0.1:18080/health` to read the current model ID in `model` (for `llama.cpp`, `/v1/models` returns `data[0].id`). A ready Strata/Tundra server reports `loaded: true`; older Maya profiles report `status: "ok"` and `unloaded: false`. If you have configured LAN access, use the serving computer's hostname in place of `127.0.0.1`. After unloading a model for another task, the next model you load uses the same address.
 
 The context selector lists configured sizes. A listed size does not establish that it fits the GPU or retrieves reliably; validate each profile before adding it. The launcher reports the loaded model and context returned by the API. A missing configuration or runtime remains unavailable while its download/preparation finishes.
 
@@ -26,7 +30,7 @@ The settings below were measured on an RTX 3090 24 GB (Windows 11, Ryzen 9 9950X
   - Flags: `--expert-cache auto --prefill auto --max-context 409600 --kv int8 --spec 4 --vram-reserve-mib 1536 --ple-io anon --conversation-cache-slots 8 --conversation-cache-mib 32768`.
   - Why: bumping `--vram-reserve-mib` from `1280` to `1536` prevents WDDM pressure during multi-hour Windows desktop runs; `--kv int8` with auto RAM streaming passed a 2h37m 119-case 400K soak (`0` errors, `46/48` on 60K–390K retrieval, `12/12` at 390K, `391,822`-token needle pass at `136.8 tok/s`).
 - **Low-VRAM Linux host (RTX 3060 Ti 8 GB, 30 GB RAM, 256K context)**:
-  - Strata `0.1.100` + `Qwen4-35B-A3B-Compact` + `DFlash-2` with `--max-context 262144 --kv int8 --kv-grow --prefill auto --ple-io direct --vram-reserve-mib 768`. Passed a 72-minute 64-case soak (`0` errors, `24/24` at 60K–150K, `249,913`-token needle pass at `49.0 tok/s`, `8.2 GiB` host RAM free).
+  - Strata `0.1.100`/`0.1.101` + `Qwen4-35B-A3B-Compact` + `DFlash-2` with `--max-context 262144 --kv int8 --kv-grow --prefill auto --ple-io direct --vram-reserve-mib 768 --conversation-cache-slots 4 --conversation-cache-mib 4096`. Passed a 72-minute 64-case soak (`0` errors, `24/24` at 60K–150K, `249,913`-token needle pass at `49.0 tok/s`, `8.2 GiB` host RAM free).
 
 ### Agnes 3.1 Flash (`Agnes-3.1-Flash-NumaroQ-IQ3_S`, `llama.cpp`)
 

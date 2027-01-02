@@ -31,7 +31,38 @@ class LauncherCase(unittest.TestCase):
         self.scratch.cleanup()
 
 
+class SharedStrataPort(LauncherCase):
+    def test_shared_port_overrides_stale_addresses_and_applies_to_future_models(self):
+        registry = self.root/'registry.json'
+        settings = json.loads(registry.read_text())
+        settings['strata_port'] = 18080
+        registry.write_text(json.dumps(settings))
+        self.module.__spec__.loader.exec_module(self.module)
+        existing = {'kind':'strata', 'base':'http://127.0.0.1:8081', 'url':'http://127.0.0.1:8081/v1'}
+        for entry in [existing, {'kind':'strata'}]:
+            self.assertEqual(self.module.strata_base(entry), 'http://127.0.0.1:18080')
+            self.assertEqual(self.module.model_url(entry), 'http://127.0.0.1:18080/v1')
+        ollama = {'kind':'ollama', 'url':'http://127.0.0.1:11434/v1'}
+        self.assertEqual(self.module.model_url(ollama), ollama['url'])
+
+
 class LifecycleGuards(LauncherCase):
+    def test_maya_uses_configured_engine(self):
+        self.module.ENTRIES[0].update(engine='maya', python='python')
+        with patch.object(self.backend, 'owned_process', return_value=None), \
+             patch.object(self.backend, 'require_api_free'), patch.object(self.backend, 'loaded', return_value=[]), \
+             patch.object(self.backend, 'spawn_server') as spawn, patch.object(self.backend, 'wait_for_model'):
+            self.backend.start(0)
+        command = spawn.call_args.args[1]
+        self.assertEqual(command[command.index('--engine') + 1], 'maya')
+
+    def test_current_health_distinguishes_ready_and_unloaded(self):
+        for unloaded in (False, True):
+            response = Mock(json=Mock(return_value={'model':'deepseek', 'status':'ok',
+                                                    'unloaded':unloaded, 'max_context':262144}))
+            with patch.object(self.module.requests, 'get', return_value=response):
+                self.assertEqual(self.backend.status(0).startswith('Ready'), not unloaded)
+
     def test_recycled_pid_is_preserved(self):
         process = Mock()
         process.create_time.return_value = 20
